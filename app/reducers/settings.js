@@ -1,5 +1,7 @@
 const settings = (state = {}, action) => {
   switch (action.type) {
+    case 'SET_REPLACE_ON_DROP':
+      return { ...state, replaceOnDrop: action.value };
     case 'CLEAR_CURRENT_FILEID':
       return { ...state, currentFileId: undefined };
     case 'SET_EMAIL_ADDRESS':

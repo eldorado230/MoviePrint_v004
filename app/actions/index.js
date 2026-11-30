@@ -1,3 +1,4 @@
+import { isMovieFile } from '../utils/desktopIntegration';
 import uuidV4 from 'uuid/v4';
 import log from 'electron-log';
 import imageDB from '../utils/db';
@@ -1516,8 +1517,7 @@ export const addMoviesToList = (files, clearList) => {
     // create array with new files
     const newFiles = [];
     Object.keys(files).map(key => {
-      // file match need(s) to be in sync with onDrop() and accept in App.js !!!
-      if (files[key].type.match('video.*') || files[key].name.match(/.divx|.mkv|.ogg|.VOB/i)) {
+      if (isMovieFile(files[key])) {
         const id = uuidV4();
         const posterFrameId = uuidV4();
         const fileToAdd = {
@@ -1537,6 +1537,7 @@ export const addMoviesToList = (files, clearList) => {
       // return a copy of the array
       return newFiles.slice();
     });
+    if (!newFiles.length) return Promise.resolve(newFiles);
     if (clearList) {
       dispatch(clearMovieList());
     }

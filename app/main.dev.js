@@ -10,13 +10,14 @@
  *
  * @flow
  */
-import { app, BrowserWindow, ipcMain, shell } from 'electron';
+import { app, BrowserWindow, ipcMain, screen, shell } from 'electron';
 import path from 'path';
 import fs from 'fs';
 import log from 'electron-log';
 import { clearCache, resetApplication, reloadApplication, softResetApplication } from './utils/utilsForMain';
 
 import MenuBuilder from './menu';
+import { collectMovieFiles, restoreWindowBounds } from './utils/desktopIntegration';
 
 const { openProcessManager } = require('electron-process-manager');
 
@@ -26,6 +27,80 @@ let opencvWorkerWindow = null;
 let databaseWorkerWindow = null;
 
 let appAboutToQuit = false;
+let rendererReadyForMovies = false;
+let pendingOpenMovies = [];
+const readyMovieWorkers = new Set();
+
+const flushOpenMovies = () => {
+  if (!mainWindow || mainWindow.isDestroyed() || !rendererReadyForMovies ||
+      readyMovieWorkers.size !== 3 || !pendingOpenMovies.length) return;
+  mainWindow.webContents.send('open-movie-files', pendingOpenMovies);
+  pendingOpenMovies = [];
+};
+
+const enqueueOpenMovies = (args, cwd) => {
+  pendingOpenMovies.push(...collectMovieFiles(args, cwd, path, fs));
+  flushOpenMovies();
+};
+
+const trackMovieWorker = worker => {
+  worker.webContents.on('did-start-loading', () => readyMovieWorkers.delete(worker));
+  worker.webContents.on('did-finish-load', () => {
+    readyMovieWorkers.add(worker);
+    flushOpenMovies();
+  });
+  worker.on('closed', () => readyMovieWorkers.delete(worker));
+};
+
+const focusMainWindow = () => {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.show();
+  mainWindow.focus();
+};
+
+const primaryInstance = app.requestSingleInstanceLock();
+if (!primaryInstance) app.quit();
+if (primaryInstance) {
+  enqueueOpenMovies(process.argv.slice(app.isPackaged ? 1 : 2), process.cwd());
+  app.on('second-instance', (event, argv, workingDirectory) => {
+    enqueueOpenMovies(argv.slice(app.isPackaged ? 1 : 2), workingDirectory);
+    focusMainWindow();
+  });
+  app.on('open-file', (event, filePath) => {
+    event.preventDefault();
+    enqueueOpenMovies([filePath], process.cwd());
+    focusMainWindow();
+  });
+  ipcMain.on('movie-import-ready', event => {
+    if (mainWindow && event.sender === mainWindow.webContents) {
+      rendererReadyForMovies = true;
+      flushOpenMovies();
+    }
+  });
+}
+
+const windowStatePath = () => path.join(app.getPath('userData'), 'window-state.json');
+const loadWindowState = () => {
+  try {
+    return JSON.parse(fs.readFileSync(windowStatePath(), 'utf8')) || {};
+  } catch (error) {
+    return {};
+  }
+};
+
+const saveWindowState = () => {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  try {
+    const maximized = mainWindow.isMaximized();
+    const bounds = mainWindow.getNormalBounds();
+    const filename = windowStatePath();
+    fs.writeFileSync(filename + '.tmp', JSON.stringify({ bounds, maximized }), 'utf8');
+    fs.renameSync(filename + '.tmp', filename);
+  } catch (error) {
+    log.warn('Could not save window state', error);
+  }
+};
 
 log.info(process.versions);
 
@@ -77,6 +152,7 @@ const installExtensions = async () => {
 app.on('before-quit', () => {
   // set variable so windows know that they should close and not hide
   appAboutToQuit = true;
+  saveWindowState();
 });
 
 app.on('window-all-closed', () => {
@@ -89,21 +165,26 @@ app.on('window-all-closed', () => {
 });
 
 app.on('ready', async () => {
+  if (!primaryInstance) return;
   if (process.env.NODE_ENV === 'development' || process.env.DEBUG_PROD === 'true') {
     await installExtensions();
   }
 
+  const savedWindow = loadWindowState();
+  const primaryDisplay = screen.getPrimaryDisplay();
+  const workAreas = [primaryDisplay.workArea, ...screen.getAllDisplays()
+    .filter(display => display.id !== primaryDisplay.id).map(display => display.workArea)];
   mainWindow = new BrowserWindow({
     backgroundColor: '#1e1e1e',
     show: false,
-    width: 1366,
-    height: 768,
+    ...restoreWindowBounds(savedWindow.bounds, workAreas),
     webPreferences: {
       nodeIntegration: true,
       webviewTag: true,
     },
   });
 
+  mainWindow.webContents.on('did-start-loading', () => { rendererReadyForMovies = false; });
   mainWindow.loadURL(`file://${__dirname}/app.html`);
 
   // @TODO: Use 'ready-to-show' event
@@ -112,6 +193,7 @@ app.on('ready', async () => {
     if (!mainWindow) {
       throw new Error('"mainWindow" is not defined');
     }
+    if (savedWindow.maximized === true || process.argv.includes('--maximized')) mainWindow.maximize();
     mainWindow.show();
     mainWindow.focus();
 
@@ -132,6 +214,7 @@ app.on('ready', async () => {
   // openProcessManager();
 
   mainWindow.on('close', event => {
+    saveWindowState();
     if (process.platform !== 'darwin') {
       app.quit();
     } else if (!appAboutToQuit) {
@@ -164,6 +247,7 @@ app.on('ready', async () => {
   });
   opencvWorkerWindow.hide();
   // opencvWorkerWindow.webContents.openDevTools();
+  trackMovieWorker(opencvWorkerWindow);
   opencvWorkerWindow.loadURL(`file://${__dirname}/worker_opencv.html`);
 
   opencvWorkerWindow.on('close', event => {
@@ -197,6 +281,7 @@ app.on('ready', async () => {
   });
   databaseWorkerWindow.hide();
   // databaseWorkerWindow.webContents.openDevTools();
+  trackMovieWorker(databaseWorkerWindow);
   databaseWorkerWindow.loadURL(`file://${__dirname}/worker_database.html`);
 
   databaseWorkerWindow.on('close', event => {
@@ -230,6 +315,7 @@ app.on('ready', async () => {
   });
   workerWindow.hide();
   // workerWindow.webContents.openDevTools();
+  trackMovieWorker(workerWindow);
   workerWindow.loadURL(`file://${__dirname}/worker.html`);
 
   workerWindow.on('close', event => {

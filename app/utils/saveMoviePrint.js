@@ -120,12 +120,13 @@ const saveMoviePrint = (
       ? `rgba(${backgroundColor.r}, ${backgroundColor.g}, ${backgroundColor.b}, ${backgroundColor.a})`
       : `rgb(${backgroundColor.r}, ${backgroundColor.g}, ${backgroundColor.b})`;
 
-  html2canvas(node, {
-    backgroundColor: backgroundColorDependentOnFormat,
-    allowTaint: true,
-    foreignObjectRendering: true,
-    scale,
-  })
+  Promise.resolve(document.fonts ? document.fonts.ready : undefined)
+    .then(() => html2canvas(node, {
+      backgroundColor: backgroundColorDependentOnFormat,
+      allowTaint: true,
+      foreignObjectRendering: true,
+      scale,
+    }))
     .then(canvas => {
       canvas.toBlob(
         blob => {

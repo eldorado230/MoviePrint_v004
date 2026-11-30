@@ -13,6 +13,8 @@ const Header = ({
   onImportMoviePrint,
   fileCount,
   onClearMovieList,
+  replaceOnDrop,
+  onToggleReplaceOnDrop,
   checkForUpdates,
   isCheckingForUpdates,
 }) => {
@@ -64,6 +66,12 @@ const Header = ({
                   position="right center"
                   className={stylesPop.popup}
                   content="Import a MoviePrint from JSON file or a PNG file with embedded data"
+                />
+                <Dropdown.Item
+                  data-tid="replaceOnDropOption"
+                  icon={replaceOnDrop ? 'check square outline' : 'square outline'}
+                  text={replaceOnDrop ? 'Replace on drop: ON' : 'Replace on drop: OFF'}
+                  onClick={onToggleReplaceOnDrop}
                 />
                 {fileCount > 0 && (
                   <Popup
@@ -127,10 +135,14 @@ const Header = ({
 
 Header.defaultProps = {
   file: undefined,
+  replaceOnDrop: false,
+  onToggleReplaceOnDrop: undefined,
 };
 
 Header.propTypes = {
   file: PropTypes.object,
+  replaceOnDrop: PropTypes.bool,
+  onToggleReplaceOnDrop: PropTypes.func,
 };
 
 export default Header;
