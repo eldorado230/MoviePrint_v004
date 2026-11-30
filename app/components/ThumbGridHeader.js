@@ -1,7 +1,8 @@
 import React from 'react';
 import PropTypes from 'prop-types';
 import log from 'electron-log';
-import { truncatePath, getTextWidth } from '../utils/utils';
+import { getTextWidth } from '../utils/utils';
+import { fitHeaderTitle } from '../utils/desktopIntegration';
 import {
   DEFAULT_MIN_MOVIEPRINTWIDTH_MARGIN
 } from '../utils/constants';
@@ -30,36 +31,15 @@ const ThumbGridHeader = ({
   const headerImageRatio = 0.5; // 50% of height
   const textRatio = 0.25; // 25% of height
 
-  // calculate title text size
-  const widthOfFileNameL = 20 + // 20 is an estimated value found via manual calibration
-    getTextWidth(fileName, `bold ${logoHeight * textRatio * 1.5}px "Open sans"`);
-  const widthOfFileNameS = 0 + // 20 is an estimated value found via manual calibration
-    getTextWidth(fileName, `bold ${logoHeight * textRatio * 1.2}px "Open sans"`);
+  // Reserve the logo, both paddings, header margins and a small rounding allowance.
   const logoAspectRatio = 385 / 69.0;
-  const spaceForFileName = moviePrintWidth -
-    (logoHeight * textRatio * 8) - // padding left and right and some extra
-    (logoHeight * headerImageRatio * logoAspectRatio) // logo width
-  let fileNameRatio;
-  let titleTextSize;
-  let titleText = fileName;
-  if (spaceForFileName > widthOfFileNameL) {
-    // log.debug('enough space for title');
-    fileNameRatio = 1;
-    titleTextSize = logoHeight * textRatio * 1.5;
-  } else if (spaceForFileName > widthOfFileNameS) {
-    // log.debug('shrink font size a bit');
-    fileNameRatio = spaceForFileName / widthOfFileNameL;
-    // log.debug(fileNameRatio);
-    titleTextSize = logoHeight * textRatio * 1.5 * fileNameRatio;
-  } else {
-    // log.debug('use small font size a truncate text');
-    fileNameRatio = spaceForFileName / widthOfFileNameS;
-    titleTextSize = logoHeight * textRatio * 1.2;
-    const lengthOfFileName = fileName.length;
-    const newLengthOfFileName = Math.floor(fileNameRatio * lengthOfFileName);
-    titleText = truncatePath(fileName, newLengthOfFileName);
-  }
-
+  const spaceForFileName = Math.max(0, moviePrintWidth - thumbMargin * 3 -
+    (isViewForPrinting ? 0 : DEFAULT_MIN_MOVIEPRINTWIDTH_MARGIN) - 4 -
+    (logoHeight * textRatio * 2) - (logoHeight * headerImageRatio * logoAspectRatio) - 4);
+  const { text: titleText, size: titleTextSize } = fitHeaderTitle(
+    fileName, spaceForFileName, logoHeight * textRatio * 1.5, logoHeight * textRatio * 1.2,
+    (value, size) => getTextWidth(value, `bold ${size}px "Open sans", sans-serif`),
+  );
   return (
     <div
       data-tid='thumbGridHeaderDiv'
@@ -93,6 +73,8 @@ const ThumbGridHeader = ({
           style={{
             fontSize: `${logoHeight * textRatio}px`,
             float: 'right',
+            boxSizing: 'content-box',
+            width: spaceForFileName,
             paddingRight: `${logoHeight * textRatio}px`,
             lineHeight: `${logoHeight * textRatio * 1.8}px`,
           }}
