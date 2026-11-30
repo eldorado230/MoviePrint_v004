@@ -20,6 +20,50 @@ A tool which lets you create screenshots of entire movies in an instant.
 
 MoviePrint is using openCV as the roadmap includes utilising computer vision algorithms.
 
+
+### Fork maintenance — experimental upstream fixes
+
+This branch addresses reports from the original MoviePrint issue tracker. The desktop changes require a packaged application smoke test before release.
+
+* Window size, position and maximised state are retained; `--maximized` can be supplied as an explicit startup argument.
+* Opening a supported local video via the operating system/command line appends it to the active MoviePrint instance.
+* The movie menu has a **Replace on drop** toggle (off by default); Alt on a real drop also requests replacement. File-picker and operating-system imports still append. A successful save displays a notification.
+* Long header titles fit a single line. The existing custom filename setting accepts `[MN]` to omit the default MoviePrint suffix.
+
+#### FFmpeg compatibility copy (issue #58)
+
+Install a current FFmpeg and FFprobe with libx264 and zscale/tonemap support on PATH (or set FFMPEG_PATH and FFPROBE_PATH to the respective executables). From the repository directory:
+
+```sh
+node scripts/prepare-video.cjs "input.mkv" "input-compatible.mp4"
+```
+
+Import the new MP4 into MoviePrint. Tagged PQ/HLG HDR sources are tone-mapped to BT.709 SDR; other inputs are converted to 8-bit H.264 without HDR tone mapping. The original remains untouched. The converter is a workaround for the legacy native decoder, not native HDR support. Untagged HDR, Dolby Vision and real-world decoder compatibility need further testing.
+
+#### Experimental animated collage export (issue #49)
+
+Export an interval sheet as JSON from MoviePrint, then run:
+
+```sh
+node scripts/animated-collage.cjs "sheet.json" "collage.gif" --animate 1,6 --span 1 --seconds 3
+```
+
+Cell indices are one-based, in row-major order. Unselected cells remain still. Each `--span` index is the top-left of a 2×2 block; the other three cells are omitted from that output. Choose MP4, WebM, APNG, WebP or GIF by the extension. Animated image outputs loop; video outputs rely on the player for looping. The optional `--source` overrides the movie path, and `--width` and `--height` set even cell dimensions (default 320×180). Duration is 3, 4 or 5 seconds.
+
+This standalone prototype requires modern FFmpeg/FFprobe and supports untransformed, constant-frame-rate interval sheets of at most 36 cells. It does not reproduce the app's decorative header, timeline or settings, and is not yet integrated into the graphical editor. Near the end of a source the last decoded frame is held. Neither script overwrites existing outputs.
+
+#### Validation and remaining work
+
+Run the dependency-free desktop logic checks with:
+
+```sh
+node test/desktopIntegration.test.cjs
+```
+
+The committed helper passed 21 logic checks in an isolated JavaScript environment (file-system operations mocked there). The two media scripts were tested with FFmpeg 7.1.5 on synthetic sources: 4K PQ and HLG conversions, SDR conversion, refusal to overwrite, and five 3-second 12-fps collage exports with a mixed static/animated 2×2 layout. These tests are not a replacement for desktop, codec or platform acceptance tests.
+
+Apple Silicon (#31) and Linux AppImage releases (#5) remain open. Electron 7.1.11, OpenCV4NodeJS, TensorFlow.js native bindings and better-sqlite3 require a coordinated native dependency/build migration. Do not advertise a native macOS or Linux binary until a reproducible build and runtime smoke test pass. No binary has been built for this branch.
+
 ### Privacy
 MoviePrint does not collect any data. All work including detection is done in the app itself (Note: It currently connets on startup to fonts.googleapis.com due to a dependency to semantic ui a ui framework.)
 
