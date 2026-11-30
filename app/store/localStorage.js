@@ -82,6 +82,7 @@ const initialStateJSON = {
   },
   undoGroup: {
     settings: {
+      replaceOnDrop: false,
       defaultThumbCount: DEFAULT_THUMB_COUNT,
       defaultColumnCount: DEFAULT_COLUMN_COUNT,
       defaultThumbnailScale: DEFAULT_THUMBNAIL_SCALE,

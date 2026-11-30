@@ -2,6 +2,7 @@ import React, { Component } from 'react';
 import { connect } from 'react-redux';
 import PropTypes from 'prop-types';
 import Dropzone from 'react-dropzone';
+import { isMovieFile, movieAccept, shouldReplaceOnDrop } from '../utils/desktopIntegration';
 import fs from 'fs';
 import {
   Button,
@@ -269,6 +270,9 @@ class App extends Component {
 
     this.webviewRef = React.createRef();
     this.dropzoneRef = React.createRef();
+    this.pendingMovieImports = [];
+    this.movieImportStarting = false;
+    this.onOpenMovieFiles = (event, movieFiles) => this.onDrop(movieFiles);
     this.videoPlayer = React.createRef();
 
     const emptyColorsArray = getMoviePrintColor(DEFAULT_THUMB_COUNT_MAX);
@@ -287,8 +291,7 @@ class App extends Component {
       savingMoviePrint: false,
       selectedThumbsArray: [],
       jumpToFrameNumber: undefined,
-      // file match needs to be in sync with addMoviesToList(), onReplaceMovieListItemClick() and onDrop() !!!
-      accept: 'video/*,.divx,.mkv,.ogg,.VOB,',
+      accept: movieAccept,
       dropzoneActive: false,
       loadingFirstFile: false,
       keyObject: {
@@ -663,7 +666,7 @@ class App extends Component {
       dispatch(updateInOutPoint(fileId, fadeInPoint, fadeOutPoint));
 
       // check if this was not the last file coming back from the renderer
-      if (filesToLoad.length > 0) {
+      if (filesToLoad.length > 0 && filesToLoad[0].id === fileId) {
         // check if the movie just coming back from the renderer should be displayed
         // this parameter is set in onDrop (when files are added)
         if (filesToLoad[0].displayMe) {
@@ -682,13 +685,14 @@ class App extends Component {
     });
 
     ipcRenderer.on('failed-to-open-file', (event, fileId) => {
-      if (this.state.filesToLoad.length > 0) {
+      if (this.state.filesToLoad.length > 0 && this.state.filesToLoad[0].id === fileId) {
         // state should be immutable, therefor
         // make a copy with slice, then remove the first item with shift, then set new state
         const copyOfFilesToLoad = this.state.filesToLoad.slice();
         copyOfFilesToLoad.shift();
         this.setState({
           filesToLoad: copyOfFilesToLoad,
+          loadingFirstFile: false,
         });
         dispatch(removeMovieListItem(fileId));
       }
@@ -965,6 +969,7 @@ class App extends Component {
         }
       }
 
+      this.showMessage(`Saved: ${path}`, 3000, 'success');
       log.debug(`Saved file: ${path}`);
     });
 
@@ -1013,6 +1018,8 @@ class App extends Component {
 
     // get objecturls from all frames in imagedb
     ipcRenderer.send('message-from-mainWindow-to-databaseWorkerWindow', 'get-arrayOfObjectUrls');
+    ipcRenderer.on('open-movie-files', this.onOpenMovieFiles);
+    ipcRenderer.send('movie-import-ready');
   }
 
   componentDidUpdate(prevProps, prevState) {
@@ -1028,7 +1035,7 @@ class App extends Component {
     } = settings;
     const { visibilityFilter } = visibilitySettings;
 
-    if (filesToLoad.length !== 0 && prevState.filesToLoad.length !== filesToLoad.length) {
+    if (filesToLoad.length !== 0 && (!prevState.filesToLoad.length || prevState.filesToLoad[0].id !== filesToLoad[0].id)) {
       ipcRenderer.send(
         'message-from-mainWindow-to-opencvWorkerWindow',
         'send-get-file-details',
@@ -1040,6 +1047,9 @@ class App extends Component {
 
     // check if all files have been initially loaded (have gotten file details like frameCount)
     console.log(filesToLoad);
+    if (filesToLoad.length === 0 && prevState.filesToLoad.length > 0) {
+      this.processNextMovieImport();
+    }
     if (filesToLoad.length === 0) {
       // run if there was a change in the sheetsToPrint array
       if (sheetsToPrint.length !== 0) {
@@ -1282,6 +1292,7 @@ class App extends Component {
   componentWillUnmount() {
     const { dispatch } = this.props;
 
+    ipcRenderer.removeListener('open-movie-files', this.onOpenMovieFiles);
     document.removeEventListener('keydown', this.handleKeyPress);
     document.removeEventListener('keyup', this.handleKeyUp);
 
@@ -1554,50 +1565,48 @@ class App extends Component {
     });
   }
 
-  onDrop(droppedFiles) {
-    const { dispatch, files } = this.props;
-
-    // when user presses alt key on drop then clear list and add movies
-    const clearList = this.state.keyObject.altKey;
-    this.setState({
-      dropzoneActive: false,
-      loadingFirstFile: true,
-    });
-    log.debug('Files where dropped');
-    log.debug(droppedFiles);
-    // file match needs to be in sync with addMoviesToList() and accept !!!
-    if (Array.from(droppedFiles).some(file => file.type.match('video.*') || file.name.match(/.divx|.mkv|.ogg|.VOB/i))) {
-      dispatch(setDefaultSheetView(SHEET_VIEW.GRIDVIEW));
-      dispatch(addMoviesToList(droppedFiles, clearList))
-        .then(response => {
-          // add a property to first movie indicating that it should be displayed when ready
-          response[0].displayMe = true;
-
-          // add newly dropped files to filesToLoad
-          this.setState(state => {
-            const addedToFilesToLoad = [...state.filesToLoad, ...response];
-            return {
-              filesToLoad: addedToFilesToLoad,
-            };
-          });
-
-          if (clearList) {
-            this.setState({
-              objectUrlObjects: {}, // clear objectUrlObjects
-            });
-          }
-          log.debug(response);
-          // showMovielist if more than one movie
-          if (response.length > 1 || (!clearList && files !== undefined && files.length > 0)) {
-            dispatch(showMovielist());
-          }
-          return response;
-        })
-        .catch(error => {
-          log.error(error);
-        });
-    }
+  onDrop(droppedFiles, rejectedFiles, event) {
+    const acceptedFiles = Array.from(droppedFiles || []).filter(isMovieFile);
+    const clearList = shouldReplaceOnDrop(event, this.props.settings.replaceOnDrop);
+    this.setState({ dropzoneActive: false });
+    if (!acceptedFiles.length) return false;
+    this.pendingMovieImports.push({ files: acceptedFiles, clearList });
+    this.processNextMovieImport();
     return false;
+  }
+
+  processNextMovieImport() {
+    if (this.movieImportStarting || this.state.filesToLoad.length || !this.pendingMovieImports.length) return;
+    const { dispatch, files } = this.props;
+    const next = this.pendingMovieImports.shift();
+    this.movieImportStarting = true;
+    this.setState({ loadingFirstFile: true });
+    dispatch(setDefaultSheetView(SHEET_VIEW.GRIDVIEW));
+    dispatch(addMoviesToList(next.files, next.clearList))
+      .then(response => {
+        if (!response.length) {
+          this.movieImportStarting = false;
+          this.setState({ loadingFirstFile: false }, () => this.processNextMovieImport());
+          return;
+        }
+        const queue = response.map((movie, index) => ({ ...movie, displayMe: index === 0 }));
+        this.setState(state => ({
+          filesToLoad: [...state.filesToLoad, ...queue],
+          objectUrlObjects: next.clearList ? {} : state.objectUrlObjects,
+        }), () => {
+          this.movieImportStarting = false;
+          this.processNextMovieImport();
+        });
+        if (response.length > 1 || (!next.clearList && files && files.length > 0)) {
+          dispatch(showMovielist());
+        }
+      })
+      .catch(error => {
+        this.movieImportStarting = false;
+        log.error(error);
+        this.showMessage(error.message || String(error), 5000, 'error');
+        this.setState({ loadingFirstFile: false }, () => this.processNextMovieImport());
+      });
   }
 
   checkForUpdates() {
@@ -4024,6 +4033,8 @@ ${exportObject}`;
                   onThumbInfoClick={this.onThumbInfoClick}
                   onImportMoviePrint={this.onImportMoviePrint}
                   onClearMovieList={this.onClearMovieList}
+                  replaceOnDrop={!!settings.replaceOnDrop}
+                  onToggleReplaceOnDrop={() => this.props.dispatch({ type: 'SET_REPLACE_ON_DROP', value: !settings.replaceOnDrop })}
                   onSetViewClick={this.onSetViewClick}
                   openMoviesDialog={this.openMoviesDialog}
                   checkForUpdates={this.checkForUpdates}
@@ -4724,7 +4735,7 @@ ${exportObject}`;
                   <div className={styles.dropzoneshowContent}>
                     {`${
                       isDragAccept
-                        ? this.state.keyObject.altKey
+                        ? (this.state.keyObject.altKey || settings.replaceOnDrop)
                           ? 'CLEAR LIST AND ADD MOVIES'
                           : 'ADD MOVIES TO LIST'
                         : ''
@@ -4732,9 +4743,9 @@ ${exportObject}`;
                     <div className={styles.dropZoneSubline}>
                       {`${
                         isDragAccept
-                          ? this.state.keyObject.altKey
-                            ? ''
-                            : 'PRESS ALT TO CLEAR LIST AND ADD MOVIES'
+                          ? (this.state.keyObject.altKey || settings.replaceOnDrop)
+                            ? 'REPLACE MODE — EXISTING LIST WILL BE CLEARED'
+                            : 'HOLD ALT OR ENABLE REPLACE ON DROP IN THE MOVIE MENU'
                           : ''
                       }`}
                     </div>
