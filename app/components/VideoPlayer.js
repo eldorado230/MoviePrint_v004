@@ -270,7 +270,9 @@ class VideoPlayer extends Component {
     const ctx = this.opencvVideoPlayerCanvasRef.getContext('2d');
 
     // check if the video was found and is loaded
-    if (opencvVideo !== undefined) {
+    if (opencvVideo !== undefined && Number.isFinite(containerWidth) && containerWidth > 0 &&
+        Number.isFinite(videoHeight) && videoHeight > 0 &&
+        Number.isFinite(rescaleFactor) && rescaleFactor > 0) {
       let offsetCorrection = 0;
       if (defaultSheetView === SHEET_VIEW.GRIDVIEW) {
         offsetCorrection = 1;
